@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.DS_Store
+# generated output and customer data never go in the repo
+drawings/
+out/
+preview/
+*.pdf
+*.step
+*.stp
+*.stl
+*.3mf
+!examples/README.md

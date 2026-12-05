@@ -1,0 +1,64 @@
+{
+  "project": "Demo enclosure",
+  "output_name": "Demo_enclosure_Drawings",
+  "drawn_by": "Your Name",
+  "checked_by": "",
+  "approved_by": "",
+  "date": "05/12/26",
+  "rev": "A",
+  "rev_desc": {
+    "en": "Initial release",
+    "es": "Emisión inicial"
+  },
+  "tolerance": {
+    "en": "±0.2 mm (FDM)",
+    "es": "±0,2 mm (FDM)"
+  },
+  "assembly_number": "PRJ-000",
+  "assembly_names": {
+    "en": "Demo enclosure assembly",
+    "es": "Ensamble de la carcasa demo"
+  },
+  "notes": [],
+  "parts": {
+    "Base": {
+      "part_number": "PRJ-001",
+      "names": {
+        "en": "Enclosure Base",
+        "es": "Base de la carcasa"
+      },
+      "material": {
+        "en": "ASA or ABS (FDM)",
+        "es": "ASA o ABS (FDM)"
+      },
+      "density": 1.07,
+      "color": "#1E9FC6"
+    },
+    "Lid": {
+      "part_number": "PRJ-002",
+      "names": {
+        "en": "Enclosure Lid",
+        "es": "Tapa de la carcasa"
+      },
+      "material": {
+        "en": "ASA or ABS (FDM)",
+        "es": "ASA o ABS (FDM)"
+      },
+      "density": 1.07,
+      "color": "#1E9FC6"
+    },
+    "Knob": {
+      "names": {
+        "en": "Knob",
+        "es": "Perilla"
+      },
+      "material": {
+        "en": "Aluminium (purchased)",
+        "es": "Aluminio (comprado)"
+      },
+      "color": "#C3C9CF",
+      "reference": true,
+      "detail": false
+    }
+  }
+}
