@@ -1240,4 +1240,17 @@ def render_pdf_pages(pdf: str, out_dir: str, dpi: int = 110) -> list[str]:
         p = os.path.join(out_dir, f"page_{i + 1}.png")
         page.get_pixmap(dpi=dpi).save(p)
         out.append(p)
+    _report_sheets(pdf, out_dir, out)
     return out
+
+
+def _report_sheets(pdf: str, out_dir: str, pngs: list[str]) -> None:
+    """Record the previews next to the PDF, for a live viewer (see tdraw/progress.py)."""
+    from . import progress
+    name = os.path.basename(os.path.normpath(out_dir)).lower()
+    stem = os.path.splitext(os.path.basename(pdf))[0].lower()
+    lang = name if name in ("en", "es") else stem[-2:] if stem[-3:-2] in ("_", "-") else "en"
+    live_dir = os.path.dirname(os.path.abspath(pdf))
+    progress.ensure(live_dir, "refine")
+    progress.sheets(live_dir, lang, pngs, pdf)
+    progress.update(live_dir, f"{lang.upper()}: {len(pngs)} sheet{'s' if len(pngs) != 1 else ''} rendered", 1.0)

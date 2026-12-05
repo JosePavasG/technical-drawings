@@ -98,7 +98,6 @@ def build(lang: str, fraction: float = 0.0):
     detail_sheet(doc, shape, T, os.path.join(OUT, "_iso.png"))
     doc.save()
     pages = sd.render_pdf_pages(out, os.path.join(OUT, "preview", lang), dpi=110)
-    progress.sheets(OUT, lang, pages, out)
     for p in pages:
         print("preview:", p)
     print(out)

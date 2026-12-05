@@ -30,6 +30,12 @@ import os
 import time
 
 FILE = "progress.json"
+# Every folder that reported lately, newest first: a viewer follows the latest run
+# wherever it writes, not only in the folder its terminal is in.
+REGISTRY = os.path.expanduser("~/.cache/technical-drawings/runs.json")
+REGISTRY_MAX = 10
+# A folder quiet for this long starts a new run on its next automatic report.
+IDLE_S = 300
 STAGES = ("draft", "refine", "review", "done", "error")
 REVIEW_STATUS = ("ok", "issue", "fixed")
 LOG_MAX = 40
@@ -55,6 +61,31 @@ def _write(out_dir: str, data: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+    _register(os.path.abspath(out_dir), data.get("updated", time.time()))
+
+
+def _register(out_dir: str, updated: float) -> None:
+    try:
+        try:
+            with open(REGISTRY, encoding="utf-8") as f:
+                runs = json.load(f).get("runs", [])
+        except (OSError, ValueError, AttributeError):
+            runs = []
+        runs = [{"dir": out_dir, "updated": updated}] + [r for r in runs if r.get("dir") != out_dir]
+        os.makedirs(os.path.dirname(REGISTRY), exist_ok=True)
+        tmp = f"{REGISTRY}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"runs": runs[:REGISTRY_MAX]}, f, indent=1)
+        os.replace(tmp, REGISTRY)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def ensure(out_dir: str, stage: str = "draft", project: str | None = None) -> None:
+    """Start a run unless one is active in out_dir (used by the automatic reports)."""
+    data = read(out_dir)
+    if not data or time.time() - data.get("updated", 0) > IDLE_S:
+        start(out_dir, stage, project, "Drawing")
 
 
 def start(out_dir: str, stage: str = "draft", project: str | None = None, message: str = "Starting") -> None:

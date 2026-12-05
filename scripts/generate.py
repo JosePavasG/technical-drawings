@@ -83,7 +83,6 @@ def main():
         auto.generate(files, specs, cfg, out, progress=report)
         progress.update(args.out, f"{lang.upper()}: rendering previews", (li + 0.95) / len(langs))
         pages = drawing.render_pdf_pages(out, os.path.join(args.out, "preview", lang), dpi=110)
-        progress.sheets(args.out, lang, pages, out)
         print(out)
         for p in pages:
             print("   preview:", p)

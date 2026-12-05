@@ -625,6 +625,13 @@ def generate(files: list[tuple[str, list[Part]]], specs: dict[str, PartSpec],
     doc = sd.DrawingDocument(out_pdf, title=f"{cfg.project} - drawings", author=cfg.drawn_by)
     k = 0
 
+    if progress is None:
+        # No reporter given (a project script): report next to the PDF for a live viewer.
+        from . import progress as live
+        live_dir = os.path.dirname(os.path.abspath(out_pdf))
+        live.ensure(live_dir, "draft", cfg.project)
+        progress = lambda f, m: live.update(live_dir, m, f)  # noqa: E731
+
     def step(msg):
         nonlocal k
         k += 1
