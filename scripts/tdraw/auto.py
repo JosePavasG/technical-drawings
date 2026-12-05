@@ -23,6 +23,7 @@ import cadquery as cq
 import numpy as np
 
 from . import drawing as sd
+from . import layout as lay
 from .stepio import Part, read_step
 
 # ---------------------------------------------------------------------------
@@ -36,7 +37,7 @@ METAL = "#C3C9CF"  # purchased / reference parts
 PALETTE = ["#1E9FC6", "#FF5A00", "#8CCFE3", "#6C5CE7", "#2ECC71", "#F1C40F", "#E84393"]
 METAL = "#C3C9CF"
 SCALES = [10, 5, 3, 2, 1, 0.5, 0.2, 0.1, 0.05]
-ISO_BOX = (322.0, 200.0, 82.0, 76.0)   # small CAD-style isometric, top-right
+ISO_VIEW = (1.0, 1.25, 0.9)
 
 
 @dataclass
@@ -211,7 +212,7 @@ def pick_scale(w_need: float, h_need: float, w_av: float, h_av: float) -> float:
 
 
 def scale_label(s: float) -> str:
-    return f"{fmt(s)}:1" if s >= 1 else f"1:{fmt(1 / s)}"
+    return lay.scale_label(s)
 
 
 def extreme_points(polylines):
@@ -260,6 +261,9 @@ class Builder:
         self.specs = specs
         self.work = work
         self.t = TXT[cfg.lang]
+        self.size = "A3"        # one size for the whole set (rule 1a); set by generate()
+        self._pre: dict = {}
+        self.skipped: list[str] = []   # annotations that found no free place
         sd.set_language(cfg.lang)
         sd.set_theme(cfg.branding.primary, cfg.branding.accent)
 
@@ -270,7 +274,7 @@ class Builder:
             title=title, dwg_no=dwg or "-", project=c.project, company=c.branding.company,
             dept=c.branding.dept, rev=c.rev, date=c.date, drawn_by=c.drawn_by,
             checked_by=c.checked_by, approved_by=c.approved_by, scale=scale, sheet=sheet,
-            units="mm", material=material, mass=mass, size="A3", tolerance=c.tolerance,
+            units="mm", material=material, mass=mass, size=self.size, tolerance=c.tolerance,
             doc_type=doc_type,
             revisions=[(c.rev, c.rev_desc or self.t["rev_desc"], c.date, c.drawn_by)])
 
@@ -284,20 +288,56 @@ class Builder:
     def png(self, name):
         return os.path.join(self.work, f"{abs(hash(name))}.png")
 
+    # -- planning --------------------------------------------------------
+    def n_notes(self):
+        return 4 + len(self.cfg.notes)
+
+    def pre(self, part: Part) -> dict:
+        """Extents and section decision of a part, computed once."""
+        if part.name not in self._pre:
+            shape = part.shape
+            F, T_, L = sd.VIEW_FRONT, sd.VIEW_TOP, sd.VIEW_LEFT
+            vis, hid = sd.hlr_project(shape, *F)
+            ln = lambda ls: sum(math.dist(a, b) for l in ls for a, b in zip(l, l[1:]))  # noqa: E731
+            lo, hi = bbox3(shape)
+            self._pre[part.name] = dict(
+                fb=view_bbox(shape, F), tb=view_bbox(shape, T_), lb=view_bbox(shape, L),
+                sectioned=ln(hid) > 0.05 * ln(vis), iso=lay.iso_extent(lo, hi, ISO_VIEW))
+        return self._pre[part.name]
+
+    def plan_detail(self, part: Part, size: str):
+        d = self.pre(part)
+        kw = dict(n_right=1, dims_on_top=True, section=d["sectioned"], n_notes=self.n_notes())
+        plan = lay.plan_part_sheet(size, d["fb"], d["lb"], d["tb"], d["iso"], **kw)
+        side = max(d["fb"][2] - d["fb"][0], d["fb"][3] - d["fb"][1],
+                   d["tb"][3] - d["tb"][1])
+        return plan, side
+
+    def plan_assembly(self, parts: list[Part], size: str):
+        allc = cq.Compound.makeCompound([p.shape for p in parts])
+        F, T_, L = sd.VIEW_FRONT, sd.VIEW_TOP, sd.VIEW_LEFT
+        fb, tb, lb = view_bbox(allc, F), view_bbox(allc, T_), view_bbox(allc, L)
+        lo, hi = bbox3(allc)
+        rows = len({p.name for p in parts}) + 3
+        n = 1 + (1 if any(self.specs[p.name].reference for p in parts) else 0) + len(self.cfg.notes)
+        plan = lay.plan_part_sheet(size, fb, lb, tb, lay.iso_extent(lo, hi, ISO_VIEW),
+                                   section=True, n_notes=n, stack_rows=rows)
+        return plan, max(fb[2] - fb[0], fb[3] - fb[1], tb[3] - tb[1])
+
     # -- detail sheet ----------------------------------------------------
     def detail(self, doc, part: Part, sheet_no: str):
         spec = self.specs[part.name]
         shape = part.shape
         t = self.t
         F, T_, L = sd.VIEW_FRONT, sd.VIEW_TOP, sd.VIEW_LEFT
-        fb, tb, lb = view_bbox(shape, F), view_bbox(shape, T_), view_bbox(shape, L)
+        d = self.pre(part)
+        fb, tb, lb, sectioned = d["fb"], d["tb"], d["lb"], d["sectioned"]
         fw, fh = fb[2] - fb[0], fb[3] - fb[1]
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
-        lw = lb[2] - lb[0]
-        # Front + left side by side, front above top (first angle)
-        s = pick_scale(fw + lw, fh + th, 236, 262 - 30 - 46 - 6)
-        if 46 + s * fw > 225:            # top view would collide with the title block
-            s = pick_scale(fw + lw, fh + th, 236, 262 - 30 - 46 - 80)
+        plan, _ = self.plan_detail(part, self.size)
+        if plan is None:
+            raise RuntimeError(f"{part.name}: no layout fits sheet {self.size}; use a larger sheet")
+        s = plan.scale
         mass = spec.density * shape.Volume() / 1000.0
         pname = spec.title(self.cfg.lang)
         data = self.title(pname, spec.part_number, scale_label(s), sheet_no,
@@ -305,39 +345,32 @@ class Builder:
         sh = doc.new_sheet(data)
         sh.header(pname)
 
-        fx0 = 46.0
-        top_y = 262.0 - 6
-        f_centre = (fx0 - s * fb[0], top_y - s * fb[3])
-        fv = sh.add_view(shape, F, centre=f_centre, scale=s, label=t["front"], label_gap=22)
-        sectioned = fv.hidden_len > 0.05 * sum(
-            math.dist(a, b) for l in fv.visible for a, b in zip(l, l[1:]))
-        t_centre = (f_centre[0], fv.bottom - 40 - s * tb[3])
-        tv = sh.add_view(shape, T_, centre=t_centre, scale=s, label=t["top"], label_gap=16,
-                         hidden=not sectioned)
-        l_centre = (fv.right + 34 - s * lb[0], f_centre[1])
+        fv = sh.add_view(shape, F, centre=plan.front, scale=s, label=t["front"], label_gap=22)
+        tv = sh.add_view(shape, T_, centre=plan.top, scale=s, label=t["top"],
+                         label_gap=22 if sectioned else 14, hidden=not sectioned)
         if sectioned:
             lo, hi = bbox3(shape)
             centre3 = (lo + hi) / 2
-            lv = sh.add_section_view([shape], L, tuple(centre3), centre=l_centre, scale=s,
+            lv = sh.add_section_view([shape], L, tuple(centre3), centre=plan.side, scale=s,
                                      label=t["section"], label_gap=22)
             x_cut = sd.project_point(centre3, *T_)[0]
             sh.section_line(tv.pt(x_cut, tb[3]), tv.pt(x_cut, tb[1]), view_dir=(1, 0))
         else:
-            lv = sh.add_view(shape, L, centre=l_centre, scale=s, label=t["left"],
+            lv = sh.add_view(shape, L, centre=plan.side, scale=s, label=t["left"],
                              label_gap=22, hidden=True)
 
-        # Overall dimensions (Ø for parts of revolution)
+        # Overall dimensions (Ø for parts of revolution), each on the first free row.
         ax = axis_z(shape)
         fl, fr, fbm, ft = extreme_points(fv.visible)
         wtxt = f"Ø{fmt(2 * ax[2])}" if ax and abs(2 * ax[2] - fw) < 0.02 else fmt(fw)
-        sh.hdim(fv.pt(fl[0], fb[1]), fv.pt(fr[0], fb[1]), y=fv.bottom - 9, text=wtxt)
-        sh.vdim(fv.pt(fb[0], fbm[1]), fv.pt(fb[0], ft[1]), x=fv.left - 9, text=fmt(fh))
+        lay.hdim_free(sh, fv.pt(fl[0], fb[1]), fv.pt(fr[0], fb[1]), fv.bottom - 9, -7, wtxt)
+        lay.vdim_free(sh, fv.pt(fb[0], fbm[1]), fv.pt(fb[0], ft[1]), fv.left - 9, -7, fmt(fh))
         # Diameters per view (circles seen as circles)
         circs = circles(shape)
         top_groups = circles_for_view(circs, T_)
         top_d = [2 * r for r, _ in top_groups]
-        if not any(abs(d - th) < 0.02 and abs(d - tw) < 0.02 for d in top_d):
-            sh.vdim(tv.pt(tb[2], tb[1]), tv.pt(tb[2], tb[3]), x=tv.right + 9, text=fmt(th))
+        if not any(abs(dd - th) < 0.02 and abs(dd - tw) < 0.02 for dd in top_d):
+            lay.vdim_free(sh, tv.pt(tb[2], tb[1]), tv.pt(tb[2], tb[3]), tv.right + 9, 7, fmt(th))
         if ax:
             a2 = sd.project_point((ax[0], ax[1], 0), *T_)
             on_axis = lambda c: math.dist(c, a2) < 0.02   # noqa: E731
@@ -354,10 +387,9 @@ class Builder:
 
         png = self.png(spec.name + self.cfg.lang)
         sd.render_iso([sd.RenderPart(shape, spec.color, metallic=spec.reference)], png,
-                      view_vector=(1.0, 1.25, 0.9))
-        sh.iso_panel(png, *ISO_BOX)
-        ny = min(lv.bottom - 24, 176)
-        self.notes(sh, 236 if lv.right < 236 else 236, max(ny, 132), spec.material)
+                      view_vector=ISO_VIEW)
+        sh.iso_panel(png, *plan.iso)
+        self.notes(sh, sh.tb_x, sh.stack_top + 10 + 5 * self.n_notes(), spec.material)
 
     def _centrelines(self, sh, fv, tv, sv, shape, ax):
         """Axis lines in front/section views, centre lines across the top view
@@ -379,45 +411,38 @@ class Builder:
                     sh.center_mark(p, r * tv.scale + 1.5)
 
     def _bore_dims(self, sh, sv, shape, ax):
-        """Inner diameters drawn across the section at mid-height of each bore."""
+        """Inner diameters across the section at mid-height of each bore, with the text
+        beside the axis (never on the centreline). Bores too small to hold their text
+        are dimensioned below the view."""
         used: list[float] = []
         below = sv.bottom - 9
         for r, z0, z1 in coaxial_bores(shape, ax, ax[2]):
-            if (z1 - z0) * sv.scale < 8:      # too thin to dimension inside
-                a = sv.p3((ax[0], ax[1] - r, z0))
-                b = sv.p3((ax[0], ax[1] + r, z0))
-                sh.hdim(a, b, y=below, text=f"Ø{fmt(2 * r)}", text_at="middle")
-                below -= 7
-                continue
+            text = f"Ø{fmt(2 * r)}"
+            w = sh.text_width(text)
+            a = sv.p3((ax[0], ax[1] - r, z0))
+            b = sv.p3((ax[0], ax[1] + r, z0))
             y = sv.p3((ax[0], ax[1], (z0 + z1) / 2))[1]
+            inside = lay.text_box(sh, (a[0] + b[0]) / 2 + w / 2 + 2.5, y + 0.9, text)
+            if (z1 - z0) * sv.scale < 8 or r * sv.scale < w + 6 or not lay.is_free(sh, inside):
+                below = lay.hdim_free(sh, a, b, below, -7, text) - 7
+                continue
             while any(abs(y - u) < 4.2 for u in used):
                 y -= 4.2
             used.append(y)
-            a = sv.p3((ax[0], ax[1] - r, 0))[0]
-            b = sv.p3((ax[0], ax[1] + r, 0))[0]
-            sh.hdim((a, y), (b, y), y=y, text=f"Ø{fmt(2 * r)}", text_at="middle")
+            sh.hdim((a[0], y), (b[0], y), y=y, text=text, text_at="middle", text_dx=w / 2 + 2.5)
 
     def _diameters(self, sh, view, groups, vb, max_n=6):
-        if not groups:
-            return
-        cx2, cy2 = (vb[0] + vb[2]) / 2, (vb[1] + vb[3]) / 2
-        half = max(vb[2] - vb[0], vb[3] - vb[1]) / 2
-        angles = [135, 45, -45, -135, 160, 20, -20, -160]
-        used = 0
+        """Diameter callouts at the nearest free spot; skipped (and reported) when a
+        hole has no free place, instead of being drawn on top of something."""
         for r, centres in groups[:max_n]:
             n = len(centres)
             label = (f"{n}× " if n > 1 else "") + f"Ø{fmt(2 * r)}"
-            c = centres[0]
-            if math.dist(c, (cx2, cy2)) < 1e-3 * max(half, 1):
-                ang = angles[used % len(angles)]
-            else:  # off-centre hole: leader pointing away from the part centre
-                ang = math.degrees(math.atan2(c[1] - cy2, c[0] - cx2))
-            used += 1
-            reach = max(half - r + math.dist(c, (cx2, cy2)) * 0, 0) * view.scale + 8
-            sh.diameter_leader(view.pt(*c), r * view.scale, ang, label, length=min(reach, 40))
+            if not lay.callout(sh, view.pt(*centres[0]), r * view.scale, label):
+                self.skipped.append(f"{label}: no free place for the callout")
 
     # -- assembly sheet -------------------------------------------------
     def assembly(self, doc, parts: list[Part], items: dict[str, str], sheet_no: str):
+        """Views, balloons and parts list. No dimensions (rule 7b)."""
         t = self.t
         cfg = self.cfg
         real = [p for p in parts if not self.specs[p.name].reference]
@@ -425,66 +450,60 @@ class Builder:
         comp = cq.Compound.makeCompound([p.shape for p in real])
         allc = cq.Compound.makeCompound([p.shape for p in parts])
         F, T_, L = sd.VIEW_FRONT, sd.VIEW_TOP, sd.VIEW_LEFT
-        fb, tb, lb = view_bbox(allc, F), view_bbox(allc, T_), view_bbox(allc, L)
-        fw, fh = fb[2] - fb[0], fb[3] - fb[1]
-        lw, th = lb[2] - lb[0], tb[3] - tb[1]
-        s = pick_scale(fw + lw, fh + th, 300 - 60 - 40 - 20, 262 - 30 - 46 - 80)
+        fb = view_bbox(allc, F)
+        plan, _ = self.plan_assembly(parts, self.size)
+        if plan is None:
+            raise RuntimeError(f"assembly: no layout fits sheet {self.size}; use a larger sheet")
+        s = plan.scale
         mass = sum(self.specs[p.name].density * p.shape.Volume() / 1000 for p in real)
         name = (cfg.assembly_names.get(cfg.lang) or cfg.assembly_name
                 or f"{cfg.project} {t['assembly']}")
         data = self.title(name, cfg.assembly_number, scale_label(s), sheet_no,
                           f"{mass:.1f} g ({t['items']})", t["asm"], "-")
         sh = doc.new_sheet(data)
+        sh.no_dims = True
         sh.header(name)
 
-        f_centre = (60 - s * fb[0], 244 - s * fb[3])
-        fv = sh.add_view(comp, F, centre=f_centre, scale=s, label=t["front"], label_gap=30)
+        fv = sh.add_view(comp, F, centre=plan.front, scale=s, label=t["front"], label_gap=24)
         if refs:  # exterior view: only what protrudes from the real parts
             rb = view_bbox(comp, F)
             sh.add_reference([p.shape for p in refs], fv, clip=lambda x, y: not (
                 rb[0] - 1e-3 <= x <= rb[2] + 1e-3 and rb[1] - 1e-3 <= y <= rb[3] + 1e-3))
-        # below the section-line letter A
-        ax = axis_z(cq.Compound.makeCompound([p.shape for p in real]))
-        wtxt = f"Ø{fmt(2 * ax[2])}" if ax and abs(2 * ax[2] - fw) < 0.05 else fmt(fw)
-        sh.hdim(fv.pt(fb[0], fb[1]), fv.pt(fb[2], fb[1]), y=fv.bottom - 18, text=wtxt)
-        sh.vdim(fv.pt(fb[0], fb[1]), fv.pt(fb[0], fb[3]), x=fv.left - 9, text=fmt(fh))
+        ax = axis_z(comp)
         lo, hi = bbox3(allc)
         centre3 = tuple((lo + hi) / 2)
         x_cut = sd.project_point(centre3, *F)[0]
         sh.section_line(fv.pt(x_cut, fb[3]), fv.pt(x_cut, fb[1]), view_dir=(1, 0), ext=5)
-        l_centre = (fv.right + 40 - s * lb[0], f_centre[1])
-        sv = sh.add_section_view([p.shape for p in real], L, centre3, centre=l_centre, scale=s,
+        sv = sh.add_section_view([p.shape for p in real], L, centre3, centre=plan.side, scale=s,
                                  label=t["section"], label_gap=20, hatch_spacing=1.6)
         if refs:
             sh.add_reference([p.shape for p in refs], sv)
         if ax:
-            lo3, hi3 = bbox3(allc)
             for v in (fv, sv):
-                sh.centerline(v.p3((ax[0], ax[1], lo3[2])), v.p3((ax[0], ax[1], hi3[2])), overshoot=3)
-        # balloons: one per item, horizontal leader to the left of the section view
-        done, ys = set(), []
+                sh.centerline(v.p3((ax[0], ax[1], lo[2])), v.p3((ax[0], ax[1], hi[2])), overshoot=3)
+        tv = sh.add_view(comp, T_, centre=plan.top, scale=s, label=t["top"], label_gap=14)
+        if refs:
+            sh.add_reference([p.shape for p in refs], tv)
+
+        png = self.png("assembly")
+        sd.render_iso([sd.RenderPart(p.shape, self.specs[p.name].color,
+                                     metallic=self.specs[p.name].reference) for p in parts],
+                      png, view_vector=ISO_VIEW)
+        sh.iso_panel(png, *plan.iso)
+        sh.parts_list(self.bom(parts, items))
+        extra = [t["note_ref"]] if refs else []
+        lines = [t["note_dims"]] + extra + [n.upper() for n in cfg.notes]
+        sh.note_block(sh.tb_x, sh.stack_top + 10 + 5 * len(lines), t["notes"],
+                      [f"{i + 1}. {n}" for i, n in enumerate(lines)])
+        # Balloons last, so they avoid everything else: one per item, beside its part.
+        done = set()
         for idx, loops in sv.regions:
             pname = real[idx].name
             if pname in done:
                 continue
             done.add(pname)
-            x, y = interior_point(loops)
-            while any(abs(y - yy) < 10 for yy in ys):
-                y -= 10
-            ys.append(y)
-            sh.balloon((x, y) if (x, y) else (x, y), (sv.left - 14, y), items[pname])
-        t_centre = (f_centre[0], fv.bottom - 36 - s * tb[3])
-        sh.add_view(comp, T_, centre=t_centre, scale=s, label=t["top"], label_gap=14)
-
-        png = self.png("assembly")
-        sd.render_iso([sd.RenderPart(p.shape, self.specs[p.name].color,
-                                     metallic=self.specs[p.name].reference) for p in parts],
-                      png, view_vector=(1.0, 1.25, 0.9))
-        sh.iso_panel(png, *ISO_BOX)
-        sh.parts_list(self.bom(parts, items))
-        extra = [t["note_ref"]] if refs else []
-        sh.note_block(190, 150, t["notes"], [f"{i + 1}. {n}" for i, n in enumerate(
-            [t["note_dims"]] + extra + [n.upper() for n in cfg.notes])])
+            if not lay.place_tag(sh, interior_point(loops), items[pname]):
+                self.skipped.append(f"balloon {items[pname]}: no free place")
 
     def bom(self, parts, items):
         rows, seen = [], OrderedDict()
@@ -508,6 +527,7 @@ class Builder:
                           f"{mass:.1f} g ({t['items']})", t["exp"], "-")
         sh = doc.new_sheet(data)
         sh.header(f"{name} - {t['exp_title']}")
+        sh.check_fill = True
 
         # explode along Z: parts ordered by their centre height, evenly spread
         zc = [float((bbox3(p.shape)[0][2] + bbox3(p.shape)[1][2]) / 2) for p in parts]
@@ -544,26 +564,31 @@ class Builder:
             a, b = [(ix + u * iw, iy + v * ih) for u, v in norm]
             sh.line(a, b, lw=0.3, dash=[7, 1.2, 1.2, 1.2], color=sd.INK_SOFT)
 
-        ix, iy, iw, ih = sh.iso_panel(png, 70.0, 16.0, 140.0, 236.0, caption=t["exploded"],
-                                      underlay=trail)
-        col = ix + iw + 10
-        done, ys = set(), []
+        sh.no_dims = True
+        sh.parts_list(self.bom(parts, items))
+        # Exploded render over the free area left of the title block, with room for tags.
+        box = (sh.x0 + 45, sh.y0 + 12, sh.tb_x - sh.x0 - 100, sh.y1 - sh.y0 - 24)
+        ix, iy, iw, ih = sh.iso_panel(png, *box, caption=t["exploded"], underlay=trail)
+        room = sh.y1 - 10 - (sh.stack_top + 16)
+        if room > 45:
+            sh.iso_panel(self.png("assembly"), sh.tb_x + 20, sh.stack_top + 16,
+                         sh.x1 - sh.tb_x - 40, room, caption=t["assembled"])
+        done = set()
         for i, p in enumerate(parts):
             if p.name in done:
                 continue
             done.add(p.name)
-            u, v = ext[i]["right"]
-            target = (ix + u * iw, iy + v * ih)
-            y = target[1]
-            while any(abs(y - yy) < 12 for yy in ys):
-                y += 12
-            ys.append(y)
-            if items[p.name] == "REF":   # reference part: name label, not a balloon
-                sh.label(target, (col - 4, y), f"{self.specs[p.name].title(cfg.lang).upper()} (REF.)")
-            else:
-                sh.balloon(target, (col, y), items[p.name], r=5.5)
-        sh.iso_panel(self.png("assembly"), *ISO_BOX, caption=t["assembled"])
-        sh.parts_list(self.bom(parts, items))
+            ref = items[p.name] == "REF"   # reference part: name label, not a balloon
+            text = f"{self.specs[p.name].title(cfg.lang).upper()} (REF.)" if ref else items[p.name]
+            placed = False
+            for side in ("right", "left"):
+                u, v = ext[i][side]
+                if lay.place_tag(sh, (ix + u * iw, iy + v * ih), text, sides=(side,),
+                                 balloon=not ref, r=5.5):
+                    placed = True
+                    break
+            if not placed:
+                self.skipped.append(f"{text}: no free place in the exploded view")
 
 
 # ---------------------------------------------------------------------------
@@ -622,6 +647,8 @@ def generate(files: list[tuple[str, list[Part]]], specs: dict[str, PartSpec],
     detail_parts = [p for p in unique.values()
                     if specs[p.name].detail and not specs[p.name].reference]
     n_sheets = len(detail_parts) + 2 * len(assemblies)
+    b.size = lay.pick_sheet_size(lambda size: [b.plan_detail(p, size) for p in detail_parts]
+                                 + [b.plan_assembly(a, size) for a in assemblies])
     doc = sd.DrawingDocument(out_pdf, title=f"{cfg.project} - drawings", author=cfg.drawn_by)
     k = 0
 
@@ -665,6 +692,11 @@ def generate(files: list[tuple[str, list[Part]]], specs: dict[str, PartSpec],
         b.detail(doc, p, f"{sheet_i}/{n_sheets}")
         step(p.name)
     doc.save()
+    if b.skipped:
+        import sys
+        print("ANNOTATIONS NOT PLACED (add them by hand):", file=sys.stderr)
+        for m in b.skipped:
+            print(f"  - {m}", file=sys.stderr)
     return out_pdf
 
 

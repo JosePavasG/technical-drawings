@@ -576,6 +576,9 @@ class Sheet:
         self._segs: list[tuple[Point, Point]] = []
         self._areas: list[list[list[Point]]] = []
         self._images: list[tuple[float, float, float, float]] = []
+        self._views: list[tuple[float, float, float, float]] = []
+        self._dims = 0
+        self.no_dims = False   # True on assembly / exploded sheets (rule 7b)
         self._mute = 1
         self._frame()
         self._title_block()
@@ -680,6 +683,7 @@ class Sheet:
                 self.polyline([view.pt(*p) for p in l], lw=LW_HIDDEN, dash=[2.0, 1.0])
         for l in vis:
             self.polyline([view.pt(*p) for p in l], lw=LW_THICK)
+        self._views.append((view.left, view.bottom, view.right, view.top))
         if label:
             self.view_label(view, label, gap=label_gap)
         return view
@@ -711,6 +715,7 @@ class Sheet:
         view.bbox = (min(xs), min(ys), max(xs), max(ys))
         if label:
             self.view_label(view, label, gap=label_gap)
+        self._views.append((view.left, view.bottom, view.right, view.top))
         return view
 
     def add_reference(self, shapes: Sequence[cq.Shape], view: View, clip=None,
@@ -807,6 +812,7 @@ class Sheet:
     def hdim(self, a: Point, b: Point, y: float, text: str, text_at: str = "auto",
              gap: float = 1.0, over: float = 1.8, text_dx: float = 0.0):
         """Horizontal dimension between feature points a and b; dim line at sheet y."""
+        self._dims += 1
         if a[0] > b[0]:
             a, b = b, a
         for p in (a, b):
@@ -839,6 +845,7 @@ class Sheet:
     def vdim(self, a: Point, b: Point, x: float, text: str, text_at: str = "auto",
              gap: float = 1.0, over: float = 1.8, text_dy: float = 0.0):
         """Vertical dimension between a and b; dim line at sheet x (text reads from right)."""
+        self._dims += 1
         if a[1] > b[1]:
             a, b = b, a
         for p in (a, b):
@@ -1060,7 +1067,7 @@ class Sheet:
             self.text(xc, self.y0 - 4.2, str(i + 1), size=3)
         for j in range(ny):
             yc = self.y0 + (j + 0.5) * zh
-            letter = "ABCDEFGH"[ny - 1 - j]
+            letter = "ABCDEFGHJKLMNPQRSTUV"[ny - 1 - j]
             self.text(self.x0 - 2.5, yc - 1, letter, size=3)
             self.text(self.x1 + 2.5, yc - 1, letter, size=3)
         # centring marks
@@ -1237,6 +1244,7 @@ class Sheet:
 
     # ---------------- collision check ----------------
     MAX_LEADER = 45.0   # mm: a balloon or label farther than this is "far from its part"
+    MIN_FILL = 0.40     # share of the free area that must hold views, renders or text
 
     def check(self, gap: float = 0.15) -> list[str]:
         """Return every layout problem on the sheet (rules 7, 13-14 and 24a).
@@ -1287,18 +1295,45 @@ class Sheet:
                 if _seg_hits_box(s, (zx0 + gap, zy0 + gap, zx1 - gap, zy1 - gap)):
                     out.append("a line of the drawing enters the title block / parts list")
                     break
+        # Views must not overlap each other (rule 7a).
+        for i, a in enumerate(self._views):
+            for b in self._views[i + 1:]:
+                if a[0] < b[2] - 0.5 and b[0] < a[2] - 0.5 and a[1] < b[3] - 0.5 and b[1] < a[3] - 0.5:
+                    out.append("two views overlap each other")
+        if self.no_dims and self._dims:
+            out.append("assembly / exploded sheet carries dimensions (only part sheets do)")
         # Space use: the drawing should fill the sheet, not huddle in a corner.
         if len(segs) and getattr(self, "check_fill", True):
-            xs = np.r_[segs[:, 0], segs[:, 2], [t[0] for t in T], [t[2] for t in T]]
-            ys = np.r_[segs[:, 1], segs[:, 3], [t[1] for t in T], [t[3] for t in T]]
+            # Share of 25 mm cells of the free area that hold something. A bounding
+            # box is not enough: an isometric in one corner and notes in another
+            # would make an empty sheet look full.
+            cell = 25.0
+            nx = int((self.x1 - self.x0) // cell) + 1
+            ny = int((self.y1 - self.y0) // cell) + 1
+            grid = np.zeros((nx, ny), dtype=bool)
+
+            def mark(x0, y0, x1, y1):
+                i0, i1 = int((x0 - self.x0) // cell), int((x1 - self.x0) // cell)
+                j0, j1 = int((y0 - self.y0) // cell), int((y1 - self.y0) // cell)
+                grid[max(i0, 0):min(i1, nx - 1) + 1, max(j0, 0):min(j1, ny - 1) + 1] = True
+
+            for vb in self._views:
+                mark(*vb)
             for ix, iy, iw, ih, _ in self._images:
-                xs = np.r_[xs, ix, ix + iw]
-                ys = np.r_[ys, iy, iy + ih]
-            used = (xs.max() - xs.min()) * (ys.max() - ys.min())
-            free = (self.x1 - self.x0) * (self.y1 - self.y0) - (zone[2] - zone[0]) * (zone[3] - zone[1])
-            if used < 0.55 * free:
-                out.append(f"the drawing uses only {100 * used / free:.0f}% of the free sheet area: "
-                           "use a larger standard scale or spread the views")
+                mark(ix, iy, ix + iw, iy + ih)
+            for t in T:
+                mark(t[0], t[1], t[2], t[3])
+            in_zone = np.zeros_like(grid)
+            for i in range(nx):
+                for j in range(ny):
+                    cx, cy = self.x0 + (i + 0.5) * cell, self.y0 + (j + 0.5) * cell
+                    in_zone[i, j] = zone[0] <= cx <= zone[2] and zone[1] <= cy <= zone[3]
+            free = int((~in_zone).sum())
+            used = int((grid & ~in_zone).sum())
+            self.fill = used / max(free, 1)
+            if self.fill < self.MIN_FILL:
+                out.append(f"the drawing fills only {100 * self.fill:.0f}% of the free sheet area: "
+                           "use a larger standard scale, spread the views or enlarge the isometric")
         for what, length in getattr(self, "_leaders", []):
             if length > self.MAX_LEADER:
                 out.append(f"{what} is {length:.0f} mm from its part (max {self.MAX_LEADER:.0f} mm)")
@@ -1412,6 +1447,9 @@ class DrawingDocument:
                 if msg not in seen:
                     seen.append(msg)
             self.collisions += [f"sheet {i}: {m}" for m in seen]
+        sizes = sorted({sh.data.size for sh in self.sheets})
+        if len(sizes) > 1:
+            self.collisions.append(f"sheets of different sizes in one set ({', '.join(sizes)})")
         name = os.path.basename(self.path)
         if self.collisions:
             import sys

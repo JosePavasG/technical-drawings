@@ -35,12 +35,14 @@ $PY $SKILL_DIR/scripts/generate.py model.step --list          # see part names i
 cp $SKILL_DIR/templates/job.example.json $WORK_DIR/job.json   # fill names/codes/materials
 $PY $SKILL_DIR/scripts/generate.py model.step --job $WORK_DIR/job.json --lang both -o $WORK_DIR/drawings/
 ```
+The draft plans every sheet itself: one sheet size for the whole set, the largest standard scale that fits, views centred in the free area, the isometric sized to the views, and dimensions, callouts and balloons at the nearest free spot. It prints `ANNOTATIONS NOT PLACED` for anything that found no free place: add those by hand.
+
 For an assembly this produces: assembly sheet, exploded sheet, then one detail sheet per non-reference part. It writes `drawings/<name>_EN.pdf`, `drawings/<name>_ES.pdf` and PNG previews in `drawings/preview/<lang>/`.
 
 **Live progress.** The library keeps a `progress.json` up to date next to every PDF it builds (stage, message, progress, the previews and the review notes), whatever script calls it, and lists the folder in `~/.cache/technical-drawings/runs.json`. A viewer such as Herdr's Drawings panel follows the latest run while you work. Keep the PDFs in one output folder per project (`drawings/`) so the review notes land in the same file. Report your own steps there too, with `$PY $SKILL_DIR/scripts/progress.py <the PDFs' folder> <command>`, written as `progress.py …` below; it never blocks or fails a run. Type the full command each time: zsh doesn't split a command kept in a variable such as `PROG`.
 
 ## 4. Review
-**Layout check first.** Every time a PDF is saved, the library prints `LAYOUT CHECK <pdf>: clean` or a list of problems: text crossing a line, text overlapping text or a balloon, text on a hatched section or a render, anything inside the title block or parts list, text outside the frame, and balloons or labels more than 45 mm from their part. Fix every reported problem (move the text, the leader or the view; never shrink text) and re-run until **every PDF reports clean**. Then do the visual review below: the check catches collisions, not bad layout.
+**Layout check first.** Every time a PDF is saved, the library prints `LAYOUT CHECK <pdf>: clean` or a list of problems: text crossing a line, text overlapping text or a balloon, text on a hatched section or a render, anything inside the title block or parts list, text outside the frame, overlapping views, dimensions on an assembly or exploded sheet, mixed sheet sizes, half-empty sheets, and balloons or labels far from their part. Fix every reported problem (move the text, the leader or the view; never shrink text) and re-run until **every PDF reports clean**. Then do the visual review below: the check catches collisions, not bad layout.
 
 Run `progress.py … stage review` first. **Open every preview PNG** with the Read tool and check it against `references/rules.md`. Record each sheet as you go, so the person watching sees it: `progress.py … review --lang en --page 2 --status issue --note "Balloon 3 sits on the part"` (`ok` when it is clean, `fixed` once a later run corrects it). Pay particular attention to:
 - labels or balloons sitting on a part, and diagonal leaders
@@ -58,6 +60,7 @@ Run `progress.py … stage review` first. **Open every preview PNG** with the Re
 ## 5. Refine (usually needed for release)
 Copy `templates/project_template.py` into `WORK_DIR` and edit it:
 1. Inspect the geometry with cadquery (faces, edges, radii, depths). Never guess dimensions.
+   - Place everything with `tdraw.layout` (`plan_part_sheet`, `hdim_free`, `vdim_free`, `callout`, `place_tag`), never with fixed coordinates. See `references/api.md`.
 2. Add the functional dimensions, a section A-A if there are internal features, and notes.
 3. Run it and review the PNGs again, recording each sheet as in step 4. Repeat until the drawing is clean. The project script writes to `WORK_DIR/drawings/` like the draft.
 
