@@ -13,6 +13,8 @@ This skill turns STEP geometry into manufacturing-grade PDF drawings in mm. It w
 
 `SKILL_DIR` is this folder; resolve it from this file's path. Python is `~/.venvs/technical-drawings/bin/python`.
 
+**Output location.** The working folder is always the current working directory: the folder where the user opened Claude Code. Write every working file there (`job.json`, the project script, `drawings/`), unless the user names another folder. Do not use temporary or scratchpad folders for drawings. Resolve the folder once at the start (`WORK_DIR=$(pwd)`) and use absolute paths under it, so a later `cd` does not move the output. Never write into `SKILL_DIR`.
+
 ## 1. Environment (once per machine)
 If `~/.venvs/technical-drawings/bin/python` does not exist, run `bash $SKILL_DIR/scripts/setup_env.sh`. It needs `uv` or Python 3.11+ and installs cadquery, reportlab, pyvista and pymupdf.
 
@@ -30,8 +32,8 @@ Ask only for what is missing, in one short message:
 ```bash
 PY=~/.venvs/technical-drawings/bin/python
 $PY $SKILL_DIR/scripts/generate.py model.step --list          # see part names in the STEP
-cp $SKILL_DIR/templates/job.example.json job.json             # fill names/codes/materials
-$PY $SKILL_DIR/scripts/generate.py model.step --job job.json --lang both -o drawings/
+cp $SKILL_DIR/templates/job.example.json $WORK_DIR/job.json   # fill names/codes/materials
+$PY $SKILL_DIR/scripts/generate.py model.step --job $WORK_DIR/job.json --lang both -o $WORK_DIR/drawings/
 ```
 For an assembly this produces: assembly sheet, exploded sheet, then one detail sheet per non-reference part. It writes `drawings/<name>_EN.pdf`, `drawings/<name>_ES.pdf` and PNG previews in `drawings/preview/<lang>/`.
 
@@ -44,7 +46,7 @@ For an assembly this produces: assembly sheet, exploded sheet, then one detail s
 - consistent language
 
 ## 5. Refine (usually needed for release)
-Copy `templates/project_template.py` next to the STEP files and edit it:
+Copy `templates/project_template.py` into `WORK_DIR` and edit it:
 1. Inspect the geometry with cadquery (faces, edges, radii, depths). Never guess dimensions.
 2. Add the functional dimensions, a section A-A if there are internal features, and notes.
 3. Run it and review the PNGs again. Repeat until the drawing is clean.
@@ -52,7 +54,7 @@ Copy `templates/project_template.py` next to the STEP files and edit it:
 Keep the project script with the deliverable so it can be re-run when the model changes.
 
 ## 6. Deliver
-- Give the PDF paths and summarise the sheets.
+- Give the absolute PDF paths (under `WORK_DIR/drawings/`) and summarise the sheets.
 - List the open points: fit clearances below the process tolerance, missing data, and proposed (uncreated) part numbers.
 - Offer to document the drawing set in the team's knowledge base if one exists.
 
