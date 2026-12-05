@@ -127,7 +127,8 @@ TXT_LABEL = 3.6
 ARROW_L = 2.6
 ARROW_W = 0.55    # half width
 
-SHEET_SIZES = {"A3": (420.0, 297.0), "A4": (297.0, 210.0)}
+SHEET_SIZES = {"A0": (1189.0, 841.0), "A1": (841.0, 594.0), "A2": (594.0, 420.0),
+               "A3": (420.0, 297.0), "A4": (297.0, 210.0)}
 
 # View definitions: (normal pointing to the viewer, sheet-right direction).
 # First-angle layout: TOP goes below FRONT, LEFT goes to the right of FRONT.
@@ -569,10 +570,18 @@ class Sheet:
         self.tb_x = self.x1 - self.TB_W
         self.tb_y = self.y0
         self.stack_top = self.tb_y + self.TB_H  # top of title-block stack
+        # Collision bookkeeping (see check()): everything drawn on the sheet is
+        # recorded, except the frame and the tables, which own their text.
+        self._texts: list[tuple[float, float, float, float, str]] = []
+        self._segs: list[tuple[Point, Point]] = []
+        self._areas: list[list[list[Point]]] = []
+        self._images: list[tuple[float, float, float, float]] = []
+        self._mute = 1
         self._frame()
         self._title_block()
         if data.revisions:
             self._revision_table()
+        self._mute = 0
 
     # ---------------- primitives ----------------
     def line(self, p, q, lw=LW_THIN, dash=None, color=INK):
@@ -582,6 +591,8 @@ class Sheet:
         c.setDash(dash or [])
         c.line(p[0], p[1], q[0], q[1])
         c.setDash([])
+        if not self._mute:
+            self._segs.append(((p[0], p[1]), (q[0], q[1])))
 
     def polyline(self, pts, lw=LW_THICK, dash=None, color=INK, close=False):
         if len(pts) < 2:
@@ -598,6 +609,9 @@ class Sheet:
             path.close()
         c.drawPath(path, stroke=1, fill=0)
         c.setDash([])
+        if not self._mute:
+            ring = list(pts) + ([pts[0]] if close else [])
+            self._segs.extend(((a[0], a[1]), (b[0], b[1])) for a, b in zip(ring, ring[1:]))
 
     def text(self, x, y, s, size=TXT_DIM, font=FONT, anchor="middle", angle=0.0, color=INK):
         c = self.c
@@ -613,6 +627,17 @@ class Sheet:
         else:
             c.drawString(0, 0, s)
         c.restoreState()
+        if not self._mute and s.strip():
+            # Text box: cap height above the baseline, a little room below it.
+            w = c.stringWidth(s, font, size)
+            x0 = {"middle": -w / 2, "end": -w}.get(anchor, 0.0)
+            a = math.radians(angle)
+            ca, sa = math.cos(a), math.sin(a)
+            pts = [(x + u * ca - v * sa, y + u * sa + v * ca)
+                   for u, v in ((x0, -0.12 * size), (x0 + w, -0.12 * size),
+                                (x0 + w, 0.72 * size), (x0, 0.72 * size))]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            self._texts.append((min(xs), min(ys), max(xs), max(ys), s))
 
     def text_width(self, s, size=TXT_DIM, font=FONT):
         return self.c.stringWidth(s, font, size)
@@ -720,6 +745,8 @@ class Sheet:
                               dash=[6, 1, 1, 1, 1, 1], color=color)
 
     def hatch(self, loops: Sequence[Sequence[Point]], angle=45.0, spacing=2.0):
+        if not self._mute:
+            self._areas.append([list(l) for l in loops if len(l) > 2])
         c = self.c
         c.saveState()
         p = c.beginPath()
@@ -872,6 +899,14 @@ class Sheet:
         self.dot(target, 0.75)
         tx = knee[0] + sgn * (shoulder + w / 2 + 0.5)
         self.text(tx, knee[1] + 0.9, text, size=size)
+        if not self._mute:
+            self._leader(f"label '{text}'", target, (knee[0] + sgn * shoulder, knee[1]))
+
+    def _leader(self, what: str, target: Point, end: Point):
+        """Remember an orthogonal leader's length for check() (rule 14)."""
+        if not hasattr(self, "_leaders"):
+            self._leaders = []
+        self._leaders.append((what, abs(end[0] - target[0]) + abs(end[1] - target[1])))
 
     def diameter_leader(self, centre: Point, r: float, angle_deg: float, text: str,
                         length: float = 10.0, shoulder: float = 2.0):
@@ -933,7 +968,13 @@ class Sheet:
         c.setLineWidth(0.35)
         c.setFillColor(white)
         c.circle(centre[0], centre[1], r, stroke=1, fill=1)
+        self._mute += 1
         self.text(centre[0], centre[1] - 1.75, number, size=5, font=FONT_BOLD)
+        self._mute -= 1
+        if not self._mute:   # the balloon itself must stay clear like any text
+            self._texts.append((centre[0] - r, centre[1] - r, centre[0] + r, centre[1] + r,
+                                f"balloon {number}"))
+            self._leader(f"balloon {number}", target, entry)
 
     def note_block(self, x: float, y: float, title: str, lines: Sequence[str], size=2.9):
         self.text(x, y, title, size=3.4, font=FONT_BOLD, anchor="start")
@@ -959,6 +1000,7 @@ class Sheet:
             iw, ih = w, w / ar
         ix, iy = x + (w - iw) / 2, y + (h - ih) / 2
         self.c.drawImage(ImageReader(im), ix, iy, iw, ih, mask="auto")
+        self._images.append((ix, iy, iw, ih, path))
         return ix, iy, iw, ih
 
     @staticmethod
@@ -984,6 +1026,7 @@ class Sheet:
         if underlay:
             underlay(box)
         self.c.drawImage(ImageReader(Image.open(png)), *box, mask="auto")
+        self._images.append(tuple(box) + (png,))
         if caption:
             cx = box[0] + box[2] / 2
             self.text(cx, box[1] - 4.0, caption, size=TXT_LABEL, font=FONT_BOLD)
@@ -999,7 +1042,7 @@ class Sheet:
         c.setLineWidth(0.7)
         c.rect(self.x0, self.y0, self.x1 - self.x0, self.y1 - self.y0)
         # zone grid
-        nx, ny = (8, 6) if self.data.size == "A3" else (6, 4)
+        nx, ny = {"A0": (16, 12), "A1": (12, 8), "A2": (8, 6), "A3": (8, 6)}.get(self.data.size, (6, 4))
         zw = (self.x1 - self.x0) / nx
         zh = (self.y1 - self.y0) / ny
         c.setLineWidth(0.25)
@@ -1184,11 +1227,141 @@ class Sheet:
         """
         cols = [("t_item", 12), ("t_qty", 12), ("t_pn", 28), ("t_name", 66), ("t_mat", 62)]
         y = self.stack_top
+        self._mute += 1
         self._table(self.tb_x, y, cols, rows, rh, size=3.0)
         self.stack_top = y + rh * (len(rows) + 1)
         self.text(self.tb_x + 1, self.stack_top + 1.5, tr("parts_list"), size=3.2, font=FONT_BOLD,
                   anchor="start", color=THEME["primary"])
         self.stack_top += 6
+        self._mute -= 1
+
+    # ---------------- collision check ----------------
+    MAX_LEADER = 45.0   # mm: a balloon or label farther than this is "far from its part"
+
+    def check(self, gap: float = 0.15) -> list[str]:
+        """Return every layout problem on the sheet (rules 7, 13-14 and 24a).
+
+        * text crossing a line of the drawing (views, dimensions, leaders, phantoms)
+        * text on a hatched area or inside a colour render
+        * text overlapping another text
+        * text or lines inside the title block / revision table / parts list
+        * text outside the drawing frame
+        * balloon or label leaders longer than ``MAX_LEADER``
+        """
+        out: list[str] = []
+        T = self._texts
+        segs = np.array([(a[0], a[1], b[0], b[1]) for a, b in self._segs], float).reshape(-1, 4)
+        zone = (self.tb_x, self.y0, self.x1, self.stack_top)
+
+        def shrink(t):
+            return t[0] + gap, t[1] + gap, t[2] - gap, t[3] - gap
+
+        def boxes_hit(a, b):
+            return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+        for t in T:
+            x0, y0, x1, y1 = shrink(t)
+            name = f"'{t[4]}'"
+            if x0 < self.x0 or y0 < self.y0 or x1 > self.x1 or y1 > self.y1:
+                out.append(f"text {name} is outside the drawing frame")
+            if boxes_hit((x0, y0, x1, y1), zone):
+                out.append(f"text {name} overlaps the title block / parts list")
+            if len(segs):
+                sx0, sx1 = np.minimum(segs[:, 0], segs[:, 2]), np.maximum(segs[:, 0], segs[:, 2])
+                sy0, sy1 = np.minimum(segs[:, 1], segs[:, 3]), np.maximum(segs[:, 1], segs[:, 3])
+                near = segs[(sx1 > x0) & (sx0 < x1) & (sy1 > y0) & (sy0 < y1)]
+                if any(_seg_hits_box(s, (x0, y0, x1, y1)) for s in near):
+                    out.append(f"text {name} crosses a line of the drawing")
+            corners = ((x0, y0), (x1, y0), (x1, y1), (x0, y1), ((x0 + x1) / 2, (y0 + y1) / 2))
+            if any(_in_region(p, reg) for reg in self._areas for p in corners):
+                out.append(f"text {name} sits on a hatched section")
+            if any(_text_on_image((x0, y0, x1, y1), im) for im in self._images):
+                out.append(f"text {name} sits on a colour render")
+        for i, a in enumerate(T):
+            for b in T[i + 1:]:
+                if boxes_hit(shrink(a), shrink(b)):
+                    out.append(f"text '{a[4]}' overlaps text '{b[4]}'")
+        if len(segs):
+            zx0, zy0, zx1, zy1 = zone
+            for s in segs:
+                if _seg_hits_box(s, (zx0 + gap, zy0 + gap, zx1 - gap, zy1 - gap)):
+                    out.append("a line of the drawing enters the title block / parts list")
+                    break
+        # Space use: the drawing should fill the sheet, not huddle in a corner.
+        if len(segs) and getattr(self, "check_fill", True):
+            xs = np.r_[segs[:, 0], segs[:, 2], [t[0] for t in T], [t[2] for t in T]]
+            ys = np.r_[segs[:, 1], segs[:, 3], [t[1] for t in T], [t[3] for t in T]]
+            for ix, iy, iw, ih, _ in self._images:
+                xs = np.r_[xs, ix, ix + iw]
+                ys = np.r_[ys, iy, iy + ih]
+            used = (xs.max() - xs.min()) * (ys.max() - ys.min())
+            free = (self.x1 - self.x0) * (self.y1 - self.y0) - (zone[2] - zone[0]) * (zone[3] - zone[1])
+            if used < 0.55 * free:
+                out.append(f"the drawing uses only {100 * used / free:.0f}% of the free sheet area: "
+                           "use a larger standard scale or spread the views")
+        for what, length in getattr(self, "_leaders", []):
+            if length > self.MAX_LEADER:
+                out.append(f"{what} is {length:.0f} mm from its part (max {self.MAX_LEADER:.0f} mm)")
+        return out
+
+
+def _seg_hits_box(s, box) -> bool:
+    """True if segment s = (x1, y1, x2, y2) passes through the open box (Liang-Barsky)."""
+    x1, y1, x2, y2 = s
+    bx0, by0, bx1, by1 = box
+    if bx0 >= bx1 or by0 >= by1:
+        return False
+    dx, dy = x2 - x1, y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x1 - bx0), (dx, bx1 - x1), (-dy, y1 - by0), (dy, by1 - y1)):
+        if abs(p) < 1e-12:
+            if q <= 0:
+                return False
+            continue
+        r = q / p
+        if p < 0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 >= t1:
+            return False
+    return True
+
+
+_ALPHA_CACHE: dict = {}
+
+
+def _text_on_image(box, im) -> bool:
+    """True if the text box covers visible (non-transparent) pixels of a placed render.
+
+    Only the drawn parts count, so labels may sit in the empty margins of a render."""
+    ix, iy, iw, ih, path = im
+    x0, y0, x1, y1 = box
+    if x1 <= ix or x0 >= ix + iw or y1 <= iy or y0 >= iy + ih:
+        return False
+    if path not in _ALPHA_CACHE:
+        try:
+            img = Image.open(path)
+            _ALPHA_CACHE[path] = np.asarray(img.getchannel("A") if "A" in img.getbands()
+                                            else img.convert("L").point(lambda v: 255 if v < 250 else 0))
+        except Exception:  # noqa: BLE001 - unreadable image: fall back to its box
+            return True
+    a = _ALPHA_CACHE[path]
+    h, w = a.shape
+    c0 = int(max(0, (x0 - ix) / iw * w)); c1 = int(min(w, (x1 - ix) / iw * w + 1))
+    r0 = int(max(0, (iy + ih - y1) / ih * h)); r1 = int(min(h, (iy + ih - y0) / ih * h + 1))
+    return bool((a[r0:r1, c0:c1] > 40).any())
+
+
+def _in_region(pt, loops) -> bool:
+    """Even-odd point-in-region test over all loops of a hatched face."""
+    x, y = pt
+    inside = False
+    for loop in loops:
+        for (ax, ay), (bx, by) in zip(loop, loop[1:] + loop[:1]):
+            if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                inside = not inside
+    return inside
 
 
 _LOGO_CACHE: dict[str, Image.Image] = {}
@@ -1217,17 +1390,37 @@ class DrawingDocument:
         self.c.setAuthor(author)
         self.c.setCreator("technical-drawings skill")
         self._open = False
+        self.sheets: list[Sheet] = []
+        self.collisions: list[str] = []   # filled by save(); must be empty before delivery
 
     def new_sheet(self, data: TitleBlockData, logo: str = DEFAULT_LOGO) -> Sheet:
         if self._open:
             self.c.showPage()
         self._open = True
-        return Sheet(self.c, data, logo)
+        sheet = Sheet(self.c, data, logo)
+        self.sheets.append(sheet)
+        return sheet
 
     def save(self):
         if self._open:
             self.c.showPage()
         self.c.save()
+        self.collisions = []
+        for i, sh in enumerate(self.sheets, 1):
+            seen = []
+            for msg in sh.check():
+                if msg not in seen:
+                    seen.append(msg)
+            self.collisions += [f"sheet {i}: {m}" for m in seen]
+        name = os.path.basename(self.path)
+        if self.collisions:
+            import sys
+            print(f"LAYOUT CHECK {name}: {len(self.collisions)} problem(s) - fix before delivery",
+                  file=sys.stderr)
+            for m in self.collisions:
+                print(f"  - {m}", file=sys.stderr)
+        else:
+            print(f"LAYOUT CHECK {name}: clean")
 
 
 def render_pdf_pages(pdf: str, out_dir: str, dpi: int = 110) -> list[str]:

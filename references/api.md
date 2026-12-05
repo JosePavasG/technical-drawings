@@ -69,3 +69,7 @@ pt = (box[0] + u * box[2], box[1] + v * box[3])   # anchors/extremes -> sheet
 
 ## Review
 `sd.render_pdf_pages(pdf, out_dir, dpi=110)` renders each page to PNG. Open every page and check it against `rules.md`.
+
+**Layout check.** `doc.save()` checks every sheet and prints `LAYOUT CHECK <pdf>: clean` or the problems; they are also in `doc.collisions` (empty list = clean). `sheet.check()` returns the problems of one sheet, so a script can test a placement before saving. Everything drawn through the sheet's primitives is checked (`text`, `line`, `polyline`, views, hatches, `image`/`iso_panel`, `balloon`, `label`); the frame, title block and tables are exempt. `Sheet.MAX_LEADER` (default 45 mm) is the longest allowed balloon or label leader.
+
+**Sideways explosion.** `RenderPart(shape, colour, offset=(dx, dy, dz))` takes any offset, so a project script can explode side-mounted parts or radial fasteners along their own axis while the stack explodes along Z. Draw one trail line per direction with `s.line(..., dash=[7, 1.2, 1.2, 1.2], color=sd.INK_SOFT)` in the `underlay`.
