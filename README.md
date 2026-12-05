@@ -63,7 +63,7 @@ From there Claude follows six steps:
 - builds the assembly and exploded sheets, spacing the exploded parts so the visual gap between them is the same;
 - fills the parts list, the balloons, the notes and the title block, and computes the mass from the material density.
 
-The output is one PDF per language plus a PNG preview of every page.
+The output is one PDF per language plus a PNG preview of every page. It also keeps `drawings/progress.json` (stage, progress, previews and review notes) up to date, so a viewer can follow the run live; [herdr-workbench](https://github.com/JosePavasG/herdr-workbench) has a Drawings panel for it.
 
 **4. Review.** Claude opens every preview image and checks it against `references/rules.md`. That file holds the rules that came out of real drawing reviews, for example:
 - balloons and labels sit beside the part, with straight or right-angle leaders, never on top of it;

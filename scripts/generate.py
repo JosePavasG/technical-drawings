@@ -22,7 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from tdraw import auto, drawing  # noqa: E402
+from tdraw import auto, drawing, progress  # noqa: E402
 
 DEFAULT_BRAND = os.path.expanduser("~/.config/technical-drawings/brand.json")
 
@@ -67,16 +67,27 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     langs = ["en", "es"] if args.lang == "both" else [args.lang]
     base = job.get("output_name") or job.get("project", "drawings").replace(" ", "_")
+    # Live progress for a viewer: <out>/progress.json (see tdraw/progress.py).
+    progress.start(args.out, "draft", job.get("project"), "Automatic draft")
     keys = {f.name for f in auto.JobConfig.__dataclass_fields__.values()} - {"branding", "lang"}
     for lang in langs:
         cfg = auto.JobConfig(lang=lang, branding=brand,
                              **{k: v for k, v in job.items() if k in keys})
         out = os.path.join(args.out, f"{base}_{lang.upper()}.pdf")
-        auto.generate(files, specs, cfg, out, progress=lambda f, m: print(f"  {f:4.0%} {m}"))
+        li = langs.index(lang)
+
+        def report(f, m, li=li, lang=lang):
+            print(f"  {f:4.0%} {m}")
+            progress.update(args.out, f"{lang.upper()}: {m}", (li + 0.9 * f) / len(langs))
+
+        auto.generate(files, specs, cfg, out, progress=report)
+        progress.update(args.out, f"{lang.upper()}: rendering previews", (li + 0.95) / len(langs))
         pages = drawing.render_pdf_pages(out, os.path.join(args.out, "preview", lang), dpi=110)
+        progress.sheets(args.out, lang, pages, out)
         print(out)
         for p in pages:
             print("   preview:", p)
+    progress.update(args.out, "Draft ready: review the sheets", 1.0)
 
 
 if __name__ == "__main__":

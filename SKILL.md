@@ -37,8 +37,10 @@ $PY $SKILL_DIR/scripts/generate.py model.step --job $WORK_DIR/job.json --lang bo
 ```
 For an assembly this produces: assembly sheet, exploded sheet, then one detail sheet per non-reference part. It writes `drawings/<name>_EN.pdf`, `drawings/<name>_ES.pdf` and PNG previews in `drawings/preview/<lang>/`.
 
+**Live progress.** `generate.py` and the project script also keep `drawings/progress.json` up to date (stage, message, progress, the previews and the review notes). A viewer such as Herdr's Drawings panel shows it while you work. Report your own steps there too, with `$PY $SKILL_DIR/scripts/progress.py $WORK_DIR/drawings <command>`, written as `progress.py …` below; it never blocks or fails a run. Type the full command each time: zsh doesn't split a command kept in a variable such as `PROG`.
+
 ## 4. Review
-**Open every preview PNG** with the Read tool and check it against `references/rules.md`. Pay particular attention to:
+Run `progress.py … stage review` first. **Open every preview PNG** with the Read tool and check it against `references/rules.md`. Record each sheet as you go, so the person watching sees it: `progress.py … review --lang en --page 2 --status issue --note "Balloon 3 sits on the part"` (`ok` when it is clean, `fixed` once a later run corrects it). Pay particular attention to:
 - labels or balloons sitting on a part, and diagonal leaders
 - text touching lines, and crossed or duplicate dimensions
 - missing functional dimensions (depths, slots, chamfers, fits)
@@ -49,11 +51,12 @@ For an assembly this produces: assembly sheet, exploded sheet, then one detail s
 Copy `templates/project_template.py` into `WORK_DIR` and edit it:
 1. Inspect the geometry with cadquery (faces, edges, radii, depths). Never guess dimensions.
 2. Add the functional dimensions, a section A-A if there are internal features, and notes.
-3. Run it and review the PNGs again. Repeat until the drawing is clean.
+3. Run it and review the PNGs again, recording each sheet as in step 4. Repeat until the drawing is clean. The project script writes to `WORK_DIR/drawings/` like the draft.
 
 Keep the project script with the deliverable so it can be re-run when the model changes.
 
 ## 6. Deliver
+- Run `progress.py … stage done --message "Drawings ready"`.
 - Give the absolute PDF paths (under `WORK_DIR/drawings/`) and summarise the sheets.
 - List the open points: fit clearances below the process tolerance, missing data, and proposed (uncreated) part numbers.
 - Offer to document the drawing set in the team's knowledge base if one exists.

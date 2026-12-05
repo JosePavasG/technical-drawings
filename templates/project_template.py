@@ -17,9 +17,11 @@ SKILL = os.path.expanduser("~/.claude/skills/technical-drawings")
 sys.path.insert(0, os.path.join(SKILL, "scripts"))
 
 from tdraw import drawing as sd  # noqa: E402
+from tdraw import progress  # noqa: E402
 
 # ---- CONFIG ---------------------------------------------------------------
 HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "drawings")  # PDFs, previews and progress.json
 STEP = os.path.join(HERE, "part.step")
 LOGO = os.path.expanduser("~/path/to/logo.png")
 COLOR = "#1E9FC6"
@@ -84,15 +86,20 @@ def detail_sheet(doc, shape, T, png):
     return fv, tv, lv
 
 
-def build(lang: str):
+def build(lang: str, fraction: float = 0.0):
     sd.set_language(lang)
     T = STRINGS[lang]
+    progress.update(OUT, f"{lang.upper()}: loading the model", fraction)
     shape = sd.load_step(STEP)
-    out = os.path.join(HERE, f"{os.path.splitext(os.path.basename(STEP))[0]}_{lang.upper()}.pdf")
+    os.makedirs(OUT, exist_ok=True)
+    out = os.path.join(OUT, f"{os.path.splitext(os.path.basename(STEP))[0]}_{lang.upper()}.pdf")
     doc = sd.DrawingDocument(out, title=T["title"], author=COMMON["drawn_by"])
-    detail_sheet(doc, shape, T, os.path.join(HERE, "_iso.png"))
+    progress.update(OUT, f"{lang.upper()}: drawing the detail sheet")
+    detail_sheet(doc, shape, T, os.path.join(OUT, "_iso.png"))
     doc.save()
-    for p in sd.render_pdf_pages(out, os.path.join(HERE, "preview", lang), dpi=110):
+    pages = sd.render_pdf_pages(out, os.path.join(OUT, "preview", lang), dpi=110)
+    progress.sheets(OUT, lang, pages, out)
+    for p in pages:
         print("preview:", p)
     print(out)
 
@@ -101,5 +108,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--lang", choices=["en", "es", "both"], default="en")
     a = ap.parse_args()
-    for lg in (["en", "es"] if a.lang == "both" else [a.lang]):
-        build(lg)
+    langs = ["en", "es"] if a.lang == "both" else [a.lang]
+    progress.start(OUT, "refine", STRINGS[langs[0]]["title"], "Refining the drawing")
+    for i, lg in enumerate(langs):
+        build(lg, i / len(langs))
+    progress.update(OUT, "Refined: review the sheets", 1.0)
