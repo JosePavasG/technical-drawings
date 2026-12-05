@@ -10,6 +10,16 @@ A [Claude Code](https://claude.com/claude-code) skill that turns **STEP files** 
 - ISO 7200 title block with your logo
 - English and Spanish versions of the same set
 
+## Example
+
+A real drawing set made with this skill: a 3D-printed button housing (two printed parts, plus a purchased push button, nut and audio jack cable shown as reference parts). Click an image to see it full size.
+
+| Assembly | Exploded view |
+| --- | --- |
+| [![Assembly sheet](docs/examples/button_1_assembly.png)](docs/examples/button_1_assembly.png) | [![Exploded view sheet](docs/examples/button_2_exploded.png)](docs/examples/button_2_exploded.png) |
+| **Housing shell** | **Back cap** |
+| [![Housing shell sheet](docs/examples/button_3_housing_shell.png)](docs/examples/button_3_housing_shell.png) | [![Back cap sheet](docs/examples/button_4_back_cap.png)](docs/examples/button_4_back_cap.png) |
+
 ## Install
 
 ```bash
